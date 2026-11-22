@@ -52,8 +52,25 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
 
     let bytes_read = stream.read(&mut buf).unwrap();
 
-    // Reads the filled buffer and converts bytes to string 
+
+    // Fills the buffer with the header 
     let request = std::str::from_utf8(&buf[..bytes_read]).unwrap();
+
+    // Determine the end of the header
+    // Reads the header in chunks of 4 bytes
+    let header_end = buf[..bytes_read].windows(4)
+                    .position(|window|window == b"\r\n\r\n")
+                    .unwrap();
+
+    // Fills the buffer with the header 
+    let headers = std::str::from_utf8(&buf[..header_end]).unwrap();
+
+    let body_start = header_end + 4;
+
+    let mut body = Vec::new();
+
+    body.extend_from_slice(&buf[body_start..bytes_read]);
+
 
     let mut part = request.split_whitespace();
 
@@ -61,6 +78,7 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
     let path = part.next().unwrap();
 
     let mut user_agent = "";
+    let mut content_length:usize = 0;
 
     // Extract the echo path using strip_prefix(). 
     let echo_string = path.strip_prefix("/echo/");
@@ -74,6 +92,10 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
             Some((key,value)) => {
                 if key.trim().eq_ignore_ascii_case("user-agent") {
                     user_agent = value.trim();
+                }
+                if key.trim().eq_ignore_ascii_case("content-length") {
+                    // .parse() is for converting &str to any other type
+                    content_length = value.trim().parse().unwrap();
                 }
             }
             None => {}
