@@ -47,32 +47,47 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
     // Storing the incoming stream in a buffer
     let mut buf = [0u8;1024];
 
+    // Request is an accumulation buffer.
+    // Contains everything that we will receive
+    let mut request = Vec::new();
+
+    loop {
     // read() puts the received bytes into the buffer 
     // and returns the number of bytes
+        let bytes_read = stream.read(&mut buf).unwrap();
 
-    let bytes_read = stream.read(&mut buf).unwrap();
-
-
-    // Fills the buffer with the header 
-    let request = std::str::from_utf8(&buf[..bytes_read]).unwrap();
-
-    // Determine the end of the header
-    // Reads the header in chunks of 4 bytes
-    let header_end = buf[..bytes_read].windows(4)
+        if bytes_read == 0{
+            break;
+        }
+        
+        // Here we use extend_from_slice since the vector may nto be fixed
+        // and request fills the buffer with bytes
+        request.extend_from_slice(&buf[..bytes_read]);
+        // Here the request stops at the byte where the header ends
+        if request.windows(4)
+            .any(|window|window == b"\r\n\r\n") {
+            break;
+        }
+        println!("Header_loop {}", bytes_read);
+    }
+    // use the request position to find where the bytes end 
+    let header_end = request.windows(4)
                     .position(|window|window == b"\r\n\r\n")
                     .unwrap();
 
-    // Fills the buffer with the header 
-    let headers = std::str::from_utf8(&buf[..header_end]).unwrap();
+    // Extract the header portion into string 
+    let headers = std::str::from_utf8(&request[..header_end]).unwrap();
 
+    // Starting position of the body byte
     let body_start = header_end + 4;
+    
+    // Here we use to_vec() since we are initializing from an existing slice
+    // Selects all bytes after the header separator till the end of the
+    // accumulated request
+    let mut body = request[body_start..].to_vec();
 
-    let mut body = Vec::new();
-
-    body.extend_from_slice(&buf[body_start..bytes_read]);
-
-
-    let mut part = request.split_whitespace();
+    // Headers is being split. No use for request here
+    let mut part = headers.split_whitespace();
 
     let _method = part.next().unwrap();
     let path = part.next().unwrap();
@@ -87,7 +102,7 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
     let file_path = path.strip_prefix("/files/");
 
 
-    for line in request.lines() {
+    for line in headers.lines() {
         match line.split_once(":") {
             Some((key,value)) => {
                 if key.trim().eq_ignore_ascii_case("user-agent") {
@@ -101,6 +116,22 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
             None => {}
         }
     } 
+
+    while body.len() < content_length {
+        let remaining = content_length - body.len();
+
+        
+        let bytes_read = stream.read(&mut buf[..remaining]).unwrap();
+        if bytes_read == 0{
+            break;
+        }
+        body.extend_from_slice(&buf[..bytes_read]);
+        println!("body_loop {}", bytes_read);
+    }
+    println!("content_length {}", content_length);
+    println!("body length {}", body.len());
+    println!("body {:?}", std::str::from_utf8(&body));
+
 
     let response = if path == "/" {
         b"HTTP/1.1 200 OK\r\n\r\n".to_vec()
