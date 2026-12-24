@@ -45,7 +45,7 @@ fn main() {
 
 fn handle_write(mut stream: TcpStream, dir: &Path) {
     // Storing the incoming stream in a buffer
-    let mut buf = [0u8;1024];
+    let mut buf = [0u8;32];
 
     // Request is an accumulation buffer.
     // Contains everything that we will receive
@@ -94,6 +94,8 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
 
     let mut user_agent = "";
     let mut content_length:usize = 0;
+    let mut supports_gzip = false;
+
 
     // Extract the echo path using strip_prefix(). 
     let echo_string = path.strip_prefix("/echo/");
@@ -112,6 +114,13 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
                     // .parse() is for converting &str to any other type
                     content_length = value.trim().parse().unwrap();
                 }
+                if key.trim().eq_ignore_ascii_case("accept-encoding") {
+                    for encoding in value.split(",") {
+                        if encoding.trim().eq_ignore_ascii_case("gzip") {
+                            supports_gzip = true;
+                        }
+                    }
+                }
             }
             None => {}
         }
@@ -119,9 +128,10 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
 
     while body.len() < content_length {
         let remaining = content_length - body.len();
+        let read_size = remaining.min(buf.len());
 
         
-        let bytes_read = stream.read(&mut buf[..remaining]).unwrap();
+        let bytes_read = stream.read(&mut buf[..read_size]).unwrap();
         if bytes_read == 0{
             break;
         }
@@ -133,22 +143,25 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
     println!("body {:?}", std::str::from_utf8(&body));
 
 
-    let response = if path == "/" {
-        b"HTTP/1.1 200 OK\r\n\r\n".to_vec()
+    let (status, content_type, body) = if path == "/" {
+        (
+            "200 OK",
+            "",
+            Vec::new()
+        )
+        
     } else if let Some(body) = echo_string {
-        // header
-        format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}", 
-                body.len(),
-                body
-        ).into_bytes()
+        (
+            "200 OK",
+            "text/plain",
+            body.as_bytes().to_vec()
+        )
     } else if path == "/user-agent" {
-        // header
-        format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}", 
-                user_agent.len(),
-                user_agent
-        ).into_bytes()
+        (
+            "200 OK",
+            "text/plain",
+            user_agent.as_bytes().to_vec()
+        )
     } else if let Some(filename) = file_path {
 
         let full_path = dir.join(filename);
@@ -157,22 +170,47 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
 
         match contents {
             Ok(body) => {
-                let mut response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
-                    body.len()
-                ).into_bytes();
-            // Append the body text to the header
-            response.extend_from_slice(&body);
-            response
+            (
+                "200 OK",
+                "application/octet-stream",
+                body
+            )
         }
         Err(e) => {
                 println!("Could not read the file: {}", e);
-                b"HTTP/1.1 404 Not found\r\n\r\n".to_vec()
+                (
+                    "404 Not found",
+                    "",
+                    Vec::new()
+                )
             }
         }
     } else {
-        b"HTTP/1.1 404 Not found\r\n\r\n".to_vec()
+        (
+            "404 Not found",
+            "",
+            Vec::new()
+
+        )
     };
+    let mut response = format!(
+        "HTTP/1.1 {}\r\n",
+        status
+    );
+
+    if !content_type.is_empty() {
+        response.push_str(&format!("Content-Type: {}\r\n",content_type));
+    }
+
+    response.push_str(&format!("Content-Length: {}\r\n", body.len()));
+
+    if supports_gzip {
+        response.push_str("Content-Encoding: gzip\r\n");
+    }
+    response.push_str("\r\n");
+
+    let mut response = response.into_bytes();
+    response.extend_from_slice(&body);
 
     stream.write_all(&response).unwrap();
 }
