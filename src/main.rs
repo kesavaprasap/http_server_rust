@@ -4,6 +4,8 @@ use std::{ io::{Read, Write}, net::TcpStream};
 use std::thread;
 use std::sync::Arc;
 use std::path::{Path,PathBuf};
+use flate2::write::GzEncoder;
+use flate2::Compression;
 
 fn main() {
     // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -192,6 +194,17 @@ fn handle_write(mut stream: TcpStream, dir: &Path) {
             Vec::new()
 
         )
+    };
+    // Compression
+    let body = if supports_gzip {
+        let mut encoder = GzEncoder::new(
+            Vec::new(),
+            Compression::default()
+        );
+        encoder.write_all(&body).unwrap();
+        encoder.finish().unwrap()
+    } else {
+        body
     };
     let mut response = format!(
         "HTTP/1.1 {}\r\n",
